@@ -19,6 +19,7 @@
 | 评审被测 Agent 选择器与页面联动规则 | [被测 Agent 上下文联动 RFC](./10-被测Agent上下文选择与联动-RFC.md) |
 | 评审 Trace 接入与生产回归闭环方案 | [一站式 Trace 接入 RFC](./11-一站式Trace接入与生产回归闭环-RFC.md) |
 | 评审用例进仓库与 `agentrig test` 方案 | [用例文件与 agentrig test RFC](./12-用例文件与agentrig-test-RFC.md) |
+| 评审下一阶段方案：结论口径、AgentScope 2.x 适配与界面重做 | [AgentScope 2.x 适配与界面重做 RFC](./13-AgentScope2适配与界面重做-RFC.md) |
 
 ## 权威文档
 
@@ -35,6 +36,7 @@
 | [10-被测 Agent 上下文联动 RFC](./10-被测Agent上下文选择与联动-RFC.md) | Accepted / Partially implemented | 被测 Agent 选择、路由上下文、助手会话绑定与历史快照边界 |
 | [11-一站式 Trace 接入 RFC](./11-一站式Trace接入与生产回归闭环-RFC.md) | Accepted / Partially implemented（M1—M3 已落地） | 采集车道、接入体验、全文存储策略与 Trace 转用例自动化 |
 | [12-用例文件与 agentrig test RFC](./12-用例文件与agentrig-test-RFC.md) | Accepted / Partially implemented（B1 已落地） | 用例写成仓库文件、`agentrig test` 的行为与退出码、CI 中的 Curator 策略 |
+| [13-AgentScope 2.x 适配与界面重做 RFC](./13-AgentScope2适配与界面重做-RFC.md) | Proposed | 结论显示口径、AgentScope 2.x 两种接入方式、安装分发、PR 拦截主路径与核心页面重做 |
 
 状态含义：
 
