@@ -1,14 +1,9 @@
-"""Agno Agent/Team 适配：在 tool_hooks 链最内层接管用户声明的工具，用户代码无需改动。
-
-- 只接管用户声明的工具；Team 委派、知识库检索等框架内置工具照常执行；
-- Team 的 hook 只覆盖 Team 自己的工具，成员递归逐个安装；
-- Agno 把工具返回值 ``str()`` 后交给模型，受控结果统一转成 JSON 文本，避免 dict 变成 repr；
-- 2.x 的 ``cache_results`` 在 hook 之前命中缓存，还会把回放结果写回用户缓存，harness 内关闭。
-"""
+"""Agno Agent/Team adapter: non-invasive tool_hooks interception with clean restore."""
 
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -16,7 +11,6 @@ from .._runtime import CONTROLLED, HarnessContext, active_runtime, jsonable
 from .._tools import ToolSpec, as_text
 from .base import TurnOutput, package_version
 
-# Team 的委派工具必须真实执行，否则成员永远不会运行。
 _TEAM_BUILTINS = frozenset(
     {"delegate_task_to_member", "delegate_task_to_members", "get_member_information"}
 )
@@ -30,15 +24,20 @@ class AgnoAdapter:
         self._entity = entity
         self._specs: dict[str, ToolSpec] = {}
         self._limitations: set[str] = set()
+        self._restorers: list[Callable[[], None]] = []
         self._instrument(entity)
         if getattr(entity, "db", None) is None:
-            # 没有 db 时 Agno 不保留会话历史；进程内存 db 只活在本次 CaseRun，不落盘。
             try:
                 from agno.db.in_memory import InMemoryDb
             except ImportError:
                 self._limitations.add("agno_in_memory_db_unavailable")
             else:
                 entity.db = InMemoryDb()
+
+                def _restore_db() -> None:
+                    entity.db = None
+
+                self._restorers.append(_restore_db)
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -63,18 +62,30 @@ class AgnoAdapter:
         text = "" if content is None else as_text(jsonable(content))
         return TurnOutput(text=text, usage=_usage(output, self._entity))
 
+    def close(self) -> None:
+        while self._restorers:
+            restore = self._restorers.pop()
+            restore()
+
     def _instrument(self, entity: Any) -> None:
         for spec in _declared_tools(entity):
             self._specs.setdefault(spec.name, spec)
         tools = getattr(entity, "tools", None)
-        existing = list(getattr(entity, "tool_hooks", None) or [])
+        original_hooks = getattr(entity, "tool_hooks", None)
+        existing = list(original_hooks or [])
         if not existing and _has_per_tool_hooks(tools):
-            # Agent 级 hooks 会整体替换 @tool(tool_hooks=...) 声明的单工具 hook。
             self._limitations.add("agno_per_tool_hooks_replaced")
-        _disable_result_cache(tools)
-        # 用户已有同步 hook 时保持同步链：异步 hook 会让链上的 next_func 变成协程，破坏用户 hook。
+        cache_restorers = _disable_result_cache(tools)
+        self._restorers.extend(cache_restorers)
+
         asynchronous = all(inspect.iscoroutinefunction(hook) for hook in existing)
         entity.tool_hooks = [*existing, self._hook(entity, asynchronous=asynchronous)]
+
+        def _restore_hooks() -> None:
+            entity.tool_hooks = original_hooks
+
+        self._restorers.append(_restore_hooks)
+
         members = getattr(entity, "members", None)
         if isinstance(members, list):
             for member in members:
@@ -100,6 +111,7 @@ class AgnoAdapter:
                     dict(arguments),
                     lambda: _resolve(function_call(**arguments)),
                     result_schema=adapter._result_schema(function_name),
+                    serialize_observed=_parse_if_json_str,
                 )
                 return as_text(value) if runtime.context.tool_mode == CONTROLLED else value
 
@@ -118,6 +130,7 @@ class AgnoAdapter:
                 dict(arguments),
                 lambda: function_call(**arguments),
                 result_schema=adapter._result_schema(function_name),
+                serialize_observed=_parse_if_json_str,
             )
             return as_text(value) if runtime.context.tool_mode == CONTROLLED else value
 
@@ -127,13 +140,20 @@ class AgnoAdapter:
         return self._specs.get(name, ToolSpec(name=name)).result_schema()
 
 
+def _parse_if_json_str(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 async def _resolve(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
 def _is_user_tool(entity: Any, name: str) -> bool:
-    """按调用时的工具集判断，MCPTools 连接后才出现的工具也能识别。"""
-
     tools = getattr(entity, "tools", None)
     if not isinstance(tools, list):
         return name not in _TEAM_BUILTINS
@@ -148,8 +168,6 @@ def _is_user_tool(entity: Any, name: str) -> bool:
 
 
 def _declared_tools(entity: Any) -> list[ToolSpec]:
-    """与 Agno parse_tools 相同的方式静态生成工具定义；MCP 工具连接前无法列出。"""
-
     tools = getattr(entity, "tools", None)
     if not isinstance(tools, list):
         return []
@@ -201,15 +219,22 @@ def _has_per_tool_hooks(tools: Any) -> bool:
     return any(getattr(item, "tool_hooks", None) for item in tools)
 
 
-def _disable_result_cache(tools: Any) -> None:
+def _disable_result_cache(tools: Any) -> list[Callable[[], None]]:
+    restorers: list[Callable[[], None]] = []
     if not isinstance(tools, list):
-        return
+        return restorers
     for item in tools:
         functions = getattr(item, "functions", None)
         targets = [item, *(functions.values() if isinstance(functions, dict) else [])]
         for target in targets:
             if getattr(target, "cache_results", False):
                 target.cache_results = False
+
+                def _restore(obj: Any = target) -> None:
+                    obj.cache_results = True
+
+                restorers.append(_restore)
+    return restorers
 
 
 def _usage(output: Any, entity: Any) -> list[dict[str, Any]]:

@@ -36,9 +36,7 @@ class ScriptedModel(Model):
 
     def _respond(self, messages: list[Any]) -> ModelResponse:
         usage = MessageMetrics(input_tokens=10, output_tokens=5, total_tokens=15)
-        last_user = max(
-            index for index, message in enumerate(messages) if message.role == "user"
-        )
+        last_user = max(index for index, message in enumerate(messages) if message.role == "user")
         results = [message for message in messages[last_user + 1 :] if message.role == "tool"]
         user_text = str(messages[last_user].content)
         steps = (

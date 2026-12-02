@@ -1,7 +1,6 @@
 """``python -m agentrig.sdk.harness --entry module:attribute``
 
-AgentRig 的 ``python_agent`` Driver 在被测 Agent 自己的解释器里启动本进程：stdin 接收
-AgentRig 指令，原 stdout 只用于协议行；被测代码的 print 和日志全部改写到 stderr。
+Subprocess harness launched inside the target agent's own Python interpreter.
 """
 
 from __future__ import annotations
@@ -38,7 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     adapter: Adapter | None = None
     startup_error: str | None = None
     try:
-        adapter = _load(args.entry, adapter=args.adapter, factory=args.factory, loop=loop)
+        adapter = load_entry_adapter(
+            args.entry, adapter=args.adapter, factory=args.factory, loop=loop
+        )
     except Exception as exc:
         traceback.print_exc()
         startup_error = f"harness startup failed: {type(exc).__name__}: {exc}"
@@ -56,18 +57,73 @@ def main(argv: list[str] | None = None) -> int:
             if adapter is None:
                 runtime.emit({"type": "error", "error": startup_error})
             elif kind == "describe":
-                runtime.emit(_description(adapter))
+                runtime.emit(describe_adapter(adapter))
             elif kind == "chat":
                 turn += 1
                 _run_turn(runtime, adapter, command, turn=turn, loop=loop)
             else:
                 runtime.emit({"type": "error", "error": f"unsupported harness command: {kind}"})
     except (BrokenPipeError, ValueError):
-        # AgentRig 已经关闭协议通道；没有人再读取结果，直接退出。
         pass
     finally:
+        if adapter is not None:
+            adapter.close()
         activate(None)
+        loop.close()
     return 0
+
+
+def load_entry_adapter(
+    entry: str,
+    *,
+    adapter: str = "auto",
+    factory: bool = False,
+    loop: asyncio.AbstractEventLoop | None = None,
+) -> Adapter:
+    target = import_entry(entry)
+    if factory:
+        target = target()
+        if inspect.isawaitable(target):
+            if loop is not None:
+                target = loop.run_until_complete(target)
+            else:
+                target = asyncio.run(_await_target(target))
+    return load_adapter(target, adapter=adapter)
+
+
+async def _await_target(value: Any) -> Any:
+    return await value
+
+
+def import_entry(entry: str) -> Any:
+    """Import ``module:attr`` or ``path/to/file.py:attr``."""
+
+    location, separator, attribute = entry.rpartition(":")
+    if not separator or not location or not attribute:
+        raise ValueError("entry must use module:attribute or path/to/file.py:attribute")
+    value: Any = (
+        _load_file(location) if location.endswith(".py") else importlib.import_module(location)
+    )
+    for part in attribute.split("."):
+        value = getattr(value, part)
+    return value
+
+
+def describe_adapter(adapter: Adapter) -> dict[str, Any]:
+    described = adapter.describe()
+    return {
+        "type": "description",
+        "protocol": PROTOCOL,
+        "runtime": {
+            "framework": described.get("framework"),
+            "framework_version": described.get("framework_version"),
+            "adapter": adapter.name,
+            "harness_version": __version__,
+            "python_version": platform.python_version(),
+        },
+        "tools": list(described.get("tools") or []),
+        "limitations": list(described.get("limitations") or []),
+    }
 
 
 def _run_turn(
@@ -104,8 +160,6 @@ def _read_commands(
     runtime: HarnessRuntime,
     commands: queue.Queue[dict[str, Any] | None],
 ) -> None:
-    """独立线程读取 stdin，工具结果直接唤醒挂起调用，其他指令交给主线程顺序执行。"""
-
     try:
         for raw in sys.stdin.buffer:
             line = raw.decode("utf-8", errors="replace").strip()
@@ -128,37 +182,7 @@ def _read_commands(
         commands.put(None)
 
 
-def _load(
-    entry: str,
-    *,
-    adapter: str,
-    factory: bool,
-    loop: asyncio.AbstractEventLoop,
-) -> Adapter:
-    target = _import_entry(entry)
-    if factory:
-        target = target()
-        if inspect.isawaitable(target):
-            target = loop.run_until_complete(target)
-    return load_adapter(target, adapter=adapter)
-
-
-def _import_entry(entry: str) -> Any:
-    # rpartition：Windows 文件路径里的盘符也带冒号，属性名不会带。
-    location, separator, attribute = entry.rpartition(":")
-    if not separator or not location or not attribute:
-        raise ValueError("entry must use module:attribute or path/to/file.py:attribute")
-    value: Any = (
-        _load_file(location) if location.endswith(".py") else importlib.import_module(location)
-    )
-    for part in attribute.split("."):
-        value = getattr(value, part)
-    return value
-
-
 def _load_file(location: str) -> ModuleType:
-    """按文件路径加载入口，不要求所在目录是 Python 包。"""
-
     path = Path(location).resolve()
     name = "agentrig_entry_" + hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
     spec = importlib.util.spec_from_file_location(name, path)
@@ -170,26 +194,7 @@ def _load_file(location: str) -> ModuleType:
     return module
 
 
-def _description(adapter: Adapter) -> dict[str, Any]:
-    described = adapter.describe()
-    return {
-        "type": "description",
-        "protocol": PROTOCOL,
-        "runtime": {
-            "framework": described.get("framework"),
-            "framework_version": described.get("framework_version"),
-            "adapter": adapter.name,
-            "harness_version": __version__,
-            "python_version": platform.python_version(),
-        },
-        "tools": list(described.get("tools") or []),
-        "limitations": list(described.get("limitations") or []),
-    }
-
-
 def _claim_stdout() -> IO[str]:
-    """复制原 stdout 专用于协议，再把 fd 1 指向 stderr。"""
-
     sys.stdout.flush()
     protocol_fd = os.dup(1)
     os.dup2(2, 1)
@@ -208,7 +213,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--entry",
         required=True,
-        help="module:attribute of an Agno Agent/Team, a compiled LangGraph graph, or a callable",
+        help="module:attribute or path/to/file.py:attribute of the target agent",
     )
     parser.add_argument("--adapter", choices=ADAPTER_NAMES, default="auto")
     parser.add_argument(

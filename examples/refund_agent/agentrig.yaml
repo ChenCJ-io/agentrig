@@ -1,0 +1,16 @@
+version: 1
+target:
+  name: refund-agent
+  entry: agent.py:agent
+  adapter: callable
+  version: v1
+cases_dir: .agentrig/cases
+fixtures_dir: .agentrig/fixtures
+runs_dir: .agentrig/runs
+tool_mode: replay
+fallback: error
+guard: read_only
+pricing:
+  demo-model:
+    input_per_million: 1.0
+    output_per_million: 3.0

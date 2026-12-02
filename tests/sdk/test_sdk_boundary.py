@@ -10,7 +10,16 @@ import agentrig.sdk
 
 SDK_ROOT = Path(agentrig.sdk.__file__).parent
 # 只允许在函数体内按需导入的可选依赖：被测环境里通常已有，缺失时适配器自行降级。
-LAZY_OPTIONAL_IMPORTS = {"agno", "langchain", "langchain_core", "langgraph", "pydantic"}
+LAZY_OPTIONAL_IMPORTS = {
+    "agents",
+    "agentscope",
+    "agno",
+    "langchain",
+    "langchain_core",
+    "langgraph",
+    "pydantic",
+    "pydantic_ai",
+}
 
 
 def _sources() -> list[Path]:

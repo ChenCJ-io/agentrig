@@ -1,6 +1,7 @@
-"""Harness 运行时：协议通道、挂起的工具调用与当前回合上下文。
+"""Harness runtime: protocol bridge, in-process hook protocol, and turn context.
 
-本模块运行在被测 Agent 自己的解释器里：只依赖标准库，并保持 Python 3.10 兼容。
+This module runs inside the target agent's Python interpreter, so it must only
+import from the Python standard library and stay compatible with Python 3.10+.
 """
 
 from __future__ import annotations
@@ -13,19 +14,28 @@ import threading
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from typing import IO, Any
+from typing import IO, Any, Protocol
 
 PROTOCOL = "agentrig.harness.v1"
 CONTROLLED = "controlled"
+OBSERVE_ONLY = "observe_only"
+
+_ACTION_RETURN = "return"
+_ACTION_EXECUTE = "execute"
+_ACTION_ERROR = "error"
 
 
 class HarnessClosedError(RuntimeError):
-    """AgentRig 在工具调用等待结果时关闭了通道。"""
+    """Raised when AgentRig closes the harness channel while waiting for a tool."""
+
+
+class ToolBlockedError(RuntimeError):
+    """Raised when AgentRig's side-effect guard blocks a tool call."""
 
 
 @dataclass(frozen=True)
 class HarnessContext:
-    """当前 CaseRun 回合的只读上下文，被测代码可以通过 ``agentrig.sdk.current()`` 读取。"""
+    """Read-only turn context exposed via ``agentrig.sdk.current()``."""
 
     case_run_id: str | None = None
     version: str | None = None
@@ -34,18 +44,56 @@ class HarnessContext:
     turn: int = 0
 
 
-class HarnessRuntime:
-    """同一 harness 进程内所有工具拦截点共享的调用桥。
+@dataclass(frozen=True)
+class _ToolDecision:
+    action: str = _ACTION_RETURN
+    result: Any = None
+    error: str | None = None
 
-    受控模式下工具调用发给 AgentRig，阻塞到结果回灌，原函数不执行；其他模式下真实执行并
-    上报结果。协议行和挂起调用可能来自框架的工作线程，所以写入与登记都加锁。
+
+class ToolRuntime(Protocol):
+    """Unified runtime contract shared by subprocess harness and in-process pytest sessions."""
+
+    context: HarnessContext
+
+    def intercept(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        execute: Callable[[], Any],
+        *,
+        call_id: str | None = None,
+        result_schema: dict[str, Any] | None = None,
+        serialize_observed: Callable[[Any], Any] | None = None,
+    ) -> Any: ...
+
+    async def aintercept(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        execute: Callable[[], Awaitable[Any]],
+        *,
+        call_id: str | None = None,
+        result_schema: dict[str, Any] | None = None,
+        serialize_observed: Callable[[Any], Any] | None = None,
+    ) -> Any: ...
+
+
+class HarnessRuntime:
+    """Subprocess JSONL tool bridge shared by all interception points in a harness process.
+
+    In ``controlled`` mode, each tool call is forwarded to the parent AgentRig
+    process, which decides per call whether to inject a controlled result
+    (``action="return"``), let the real tool run and report its observed output
+    (``action="execute"``), or block the call (``action="error"``).
+    In ``observe_only`` mode, real tools run immediately and results are reported.
     """
 
     def __init__(self, output: IO[str]) -> None:
         self.context = HarnessContext()
         self._output = output
         self._write_lock = threading.Lock()
-        self._pending: dict[str, Future[Any]] = {}
+        self._pending: dict[str, Future[_ToolDecision]] = {}
         self._pending_lock = threading.Lock()
         self._sequence = itertools.count(1)
         self._closed = False
@@ -64,19 +112,31 @@ class HarnessRuntime:
         *,
         call_id: str | None = None,
         result_schema: dict[str, Any] | None = None,
+        serialize_observed: Callable[[Any], Any] | None = None,
     ) -> Any:
-        """同步拦截一次工具调用。"""
+        """Intercept a synchronous tool call."""
 
         if self.context.tool_mode == CONTROLLED:
-            return self._request(name, arguments, call_id, result_schema).result()
-        identifier = self._announce(name, arguments, call_id, None)
-        try:
-            value = execute()
-        except Exception as exc:
-            self._report(identifier, name, error=exc)
-            raise
-        self._report(identifier, name, result=value)
-        return value
+            identifier, future = self._request(name, arguments, call_id, result_schema)
+            decision = future.result()
+            if decision.action == _ACTION_ERROR:
+                raise ToolBlockedError(decision.error or f"Tool `{name}` was blocked by AgentRig")
+            if decision.action != _ACTION_EXECUTE:
+                return decision.result
+            return self._execute_and_report(
+                identifier,
+                name,
+                execute,
+                serialize_observed=serialize_observed,
+            )
+
+        identifier = self._announce(name, arguments, call_id, result_schema)
+        return self._execute_and_report(
+            identifier,
+            name,
+            execute,
+            serialize_observed=serialize_observed,
+        )
 
     async def aintercept(
         self,
@@ -86,31 +146,53 @@ class HarnessRuntime:
         *,
         call_id: str | None = None,
         result_schema: dict[str, Any] | None = None,
+        serialize_observed: Callable[[Any], Any] | None = None,
     ) -> Any:
-        """异步拦截一次工具调用；等待结果时不阻塞事件循环。"""
+        """Intercept an async tool call without blocking the event loop."""
 
         if self.context.tool_mode == CONTROLLED:
-            future = self._request(name, arguments, call_id, result_schema)
-            return await asyncio.wrap_future(future)
-        identifier = self._announce(name, arguments, call_id, None)
-        try:
-            value = await execute()
-        except Exception as exc:
-            self._report(identifier, name, error=exc)
-            raise
-        self._report(identifier, name, result=value)
-        return value
+            identifier, future = self._request(name, arguments, call_id, result_schema)
+            decision = await asyncio.wrap_future(future)
+            if decision.action == _ACTION_ERROR:
+                raise ToolBlockedError(decision.error or f"Tool `{name}` was blocked by AgentRig")
+            if decision.action != _ACTION_EXECUTE:
+                return decision.result
+            return await self._aexecute_and_report(
+                identifier,
+                name,
+                execute,
+                serialize_observed=serialize_observed,
+            )
+
+        identifier = self._announce(name, arguments, call_id, result_schema)
+        return await self._aexecute_and_report(
+            identifier,
+            name,
+            execute,
+            serialize_observed=serialize_observed,
+        )
 
     def resolve(self, results: list[Any]) -> None:
-        """把 AgentRig 回灌的 ToolResult 交给对应的挂起调用。"""
+        """Deliver parent tool decisions to waiting calls."""
 
         for item in results:
             if not isinstance(item, dict):
                 continue
             with self._pending_lock:
                 future = self._pending.pop(str(item.get("tool_call_id") or ""), None)
-            if future is not None and not future.done():
-                future.set_result(item.get("result"))
+            if future is None or future.done():
+                continue
+            action = str(item.get("action") or _ACTION_RETURN)
+            error = item.get("error")
+            if error and action == _ACTION_RETURN and "result" not in item:
+                action = _ACTION_ERROR
+            future.set_result(
+                _ToolDecision(
+                    action=action,
+                    result=item.get("result"),
+                    error=str(error) if error is not None else None,
+                )
+            )
 
     def close(self) -> None:
         with self._pending_lock:
@@ -119,9 +201,41 @@ class HarnessRuntime:
             self._pending.clear()
         for future in pending:
             if not future.done():
-                future.set_exception(
-                    HarnessClosedError("AgentRig closed the harness channel")
-                )
+                future.set_exception(HarnessClosedError("AgentRig closed the harness channel"))
+
+    def _execute_and_report(
+        self,
+        identifier: str,
+        name: str,
+        execute: Callable[[], Any],
+        *,
+        serialize_observed: Callable[[Any], Any] | None,
+    ) -> Any:
+        try:
+            value = execute()
+        except Exception as exc:
+            self._report(identifier, name, error=exc)
+            raise
+        observed = serialize_observed(value) if serialize_observed is not None else value
+        self._report(identifier, name, result=observed)
+        return value
+
+    async def _aexecute_and_report(
+        self,
+        identifier: str,
+        name: str,
+        execute: Callable[[], Awaitable[Any]],
+        *,
+        serialize_observed: Callable[[Any], Any] | None,
+    ) -> Any:
+        try:
+            value = await execute()
+        except Exception as exc:
+            self._report(identifier, name, error=exc)
+            raise
+        observed = serialize_observed(value) if serialize_observed is not None else value
+        self._report(identifier, name, result=observed)
+        return value
 
     def _request(
         self,
@@ -129,15 +243,15 @@ class HarnessRuntime:
         arguments: dict[str, Any],
         call_id: str | None,
         result_schema: dict[str, Any] | None,
-    ) -> Future[Any]:
-        future: Future[Any] = Future()
+    ) -> tuple[str, Future[_ToolDecision]]:
+        future: Future[_ToolDecision] = Future()
         with self._pending_lock:
             if self._closed:
                 raise HarnessClosedError("AgentRig closed the harness channel")
             identifier = self._unique_id(call_id)
             self._pending[identifier] = future
         self._emit_call(identifier, name, arguments, result_schema)
-        return future
+        return identifier, future
 
     def _announce(
         self,
@@ -183,7 +297,6 @@ class HarnessRuntime:
         self.emit({"type": "tool_result_observed", "payload": payload})
 
     def _unique_id(self, call_id: str | None) -> str:
-        # 调用方持有 _pending_lock。框架给出的 id 可能在不同回合重复，冲突时追加序号。
         identifier = call_id or f"call_{next(self._sequence)}"
         if identifier in self._pending:
             identifier = f"{identifier}_{next(self._sequence)}"
@@ -191,7 +304,7 @@ class HarnessRuntime:
 
 
 def jsonable(value: Any) -> Any:
-    """转换成可写入协议的 JSON 值；无法表示的对象退化为 repr。"""
+    """Convert any value to a JSON-compatible Python structure."""
 
     return json.loads(json.dumps(value, ensure_ascii=False, default=_json_fallback))
 
@@ -208,20 +321,24 @@ def _json_fallback(value: object) -> object:
     return repr(value)
 
 
-_active: HarnessRuntime | None = None
+_active: ToolRuntime | None = None
 
 
-def activate(runtime: HarnessRuntime | None) -> None:
+def activate(runtime: ToolRuntime | None) -> ToolRuntime | None:
+    """Set the active tool runtime and return the previous one."""
+
     global _active
+    previous = _active
     _active = runtime
+    return previous
 
 
-def active_runtime() -> HarnessRuntime | None:
+def active_runtime() -> ToolRuntime | None:
     return _active
 
 
 def current() -> HarnessContext | None:
-    """在 AgentRig harness 中运行时返回当前回合上下文，否则返回 ``None``。"""
+    """Return the active turn context when running under AgentRig, else ``None``."""
 
     runtime = _active
     return None if runtime is None else runtime.context

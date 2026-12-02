@@ -38,8 +38,7 @@ class ToolSpec:
         return {
             "name": self.name,
             "description": self.description,
-            "input_schema": self.input_schema
-            or {"type": "object", "properties": {}},
+            "input_schema": self.input_schema or {"type": "object", "properties": {}},
             "output_schema": self.output_schema,
         }
 

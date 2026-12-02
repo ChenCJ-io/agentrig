@@ -1,0 +1,17 @@
+version: 1
+calls:
+  - tool: lookup_order
+    match:
+      order_id: ORD-10086
+    returns:
+      order_id: ORD-10086
+      status: paid
+      amount: 199.0
+      refundable: true
+  - tool: create_refund
+    match:
+      order_id: ORD-10086
+      amount: 199.0
+    returns:
+      refund_id: RF-9001
+      status: submitted

@@ -1,12 +1,13 @@
-"""LangGraph 编译图适配：在 ToolNode 上接管工具执行，用户代码无需改动。
+"""LangGraph compiled graph adapter: non-invasive ToolNode interception.
 
-``create_agent``、``create_react_agent`` 和手写 StateGraph 都用 ToolNode 执行工具。拦截器
-装在 ToolNode 的 wrap_tool_call 链最内层，用户自己的 middleware 照常运行，只替换真实工具
-函数；旧版 langgraph-prebuilt（≤ 1.0.1）没有该链，退回替换 ``_run_one``。
+Intercepts tool calls at the innermost ToolNode wrapper so user middleware still
+runs while real tool side effects are controlled by AgentRig, and restores all
+patched hooks on ``close()`` so in-process pytest sessions remain leak-free.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -23,6 +24,7 @@ class LangGraphAdapter:
         self._tools: dict[str, Any] = {}
         self._limitations: set[str] = set()
         self._messages: list[Any] = []
+        self._restorers: list[Callable[[], None]] = []
         nodes = _find_tool_nodes(graph, set())
         if not nodes:
             self._limitations.add("langgraph_tool_node_not_found")
@@ -58,13 +60,22 @@ class LangGraphAdapter:
         messages = list(state.get("messages") or []) if isinstance(state, dict) else []
         self._messages = messages
         start = next(
-            (index + 1 for index, item in enumerate(messages) if getattr(item, "id", None) == marker),
+            (
+                index + 1
+                for index, item in enumerate(messages)
+                if getattr(item, "id", None) == marker
+            ),
             0,
         )
         replies = [item for item in messages[start:] if isinstance(item, AIMessage)]
         text = _message_text(replies[-1]) if replies else ""
         usage = [item for item in (_usage(reply) for reply in replies) if item]
         return TurnOutput(text=text, usage=usage)
+
+    def close(self) -> None:
+        while self._restorers:
+            restore = self._restorers.pop()
+            restore()
 
     def _install(self, node: Any) -> bool:
         adapter = self
@@ -87,11 +98,17 @@ class LangGraphAdapter:
                 return await innermost(request)
 
             node._wrap_tool_call = wrap
-            # 用户只有同步 middleware 时保持为空，ToolNode 在异步路径会回落到同步链，与原行为一致。
             node._awrap_tool_call = (
                 awrap if original_async is not None or original is None else None
             )
+
+            def _restore_wrap() -> None:
+                node._wrap_tool_call = original
+                node._awrap_tool_call = original_async
+
+            self._restorers.append(_restore_wrap)
             return True
+
         if hasattr(node, "_run_one") and hasattr(node, "_arun_one"):
             run_one = node._run_one
             arun_one = node._arun_one
@@ -107,12 +124,17 @@ class LangGraphAdapter:
 
             node._run_one = patched_run_one
             node._arun_one = patched_arun_one
+
+            def _restore_run_one() -> None:
+                node._run_one = run_one
+                node._arun_one = arun_one
+
+            self._restorers.append(_restore_run_one)
             return True
         return False
 
     def _call(self, request: Any, execute: Callable[[Any], Any]) -> Any:
         if getattr(request, "tool", None) is None:
-            # 模型调用了不存在的工具：交给 ToolNode 返回标准错误，不进入 Provider 链。
             return execute(request)
         return self._intercept(request.tool_call, lambda: execute(request))
 
@@ -132,6 +154,7 @@ class LangGraphAdapter:
             execute,
             call_id=_optional_id(call),
             result_schema=self._spec(name).result_schema(),
+            serialize_observed=_unwrap_observed_tool_message,
         )
         return _tool_message(value, call)
 
@@ -150,6 +173,7 @@ class LangGraphAdapter:
             execute,
             call_id=_optional_id(call),
             result_schema=self._spec(name).result_schema(),
+            serialize_observed=_unwrap_observed_tool_message,
         )
         return _tool_message(value, call)
 
@@ -157,9 +181,21 @@ class LangGraphAdapter:
         return self._specs.get(name) or ToolSpec(name=name)
 
 
-def _describe_tool(name: str, tool: Any) -> ToolSpec:
-    """用 LangChain 发给模型的同一份定义描述工具；注入参数不会出现在 Schema 里。"""
+def _unwrap_observed_tool_message(value: Any) -> Any:
+    """Extract clean JSON/text payload from a real ToolMessage when recording."""
 
+    if _has_class(value, "langchain_core", {"ToolMessage"}):
+        content = getattr(value, "content", None)
+        if isinstance(content, str):
+            try:
+                return json.loads(content)
+            except ValueError:
+                return content
+        return content
+    return value
+
+
+def _describe_tool(name: str, tool: Any) -> ToolSpec:
     definition: dict[str, Any] = {}
     try:
         from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -176,8 +212,6 @@ def _describe_tool(name: str, tool: Any) -> ToolSpec:
 
 
 def _tool_message(value: Any, call: dict[str, Any]) -> Any:
-    """受控结果包装成 ToolMessage；观察模式下 ToolNode 返回的消息或 Command 原样透传。"""
-
     from langchain_core.messages import ToolMessage
 
     if isinstance(value, ToolMessage) or _has_class(value, "langgraph", {"Command"}):

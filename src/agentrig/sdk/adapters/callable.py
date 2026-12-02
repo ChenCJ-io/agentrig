@@ -1,4 +1,4 @@
-"""普通函数适配：``fn(messages) -> str``，工具用 ``@agentrig.sdk.tool`` 标记。"""
+"""Plain Python function adapter: ``fn(messages) -> str`` with ``@agentrig.tool``."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .base import TurnOutput
 
 
 class CallableAdapter:
-    """每个 CaseRun 一个进程，历史消息由适配器维护并整段传给入口函数。"""
+    """Maintains conversation history and invokes a plain Python callable."""
 
     name = "callable"
 
@@ -37,6 +37,9 @@ class CallableAdapter:
         text, usage = _unpack(value)
         self._messages.append({"role": "assistant", "content": text})
         return TurnOutput(text=text, usage=usage)
+
+    def close(self) -> None:
+        pass
 
 
 def _unpack(value: Any) -> tuple[str, list[dict[str, Any]]]:
