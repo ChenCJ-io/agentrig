@@ -40,6 +40,8 @@ class HarnessContext:
     case_run_id: str | None = None
     version: str | None = None
     initial_state: dict[str, Any] = field(default_factory=dict)
+    turn_state: dict[str, Any] = field(default_factory=dict)
+    attachments: tuple[str, ...] = ()
     tool_mode: str = CONTROLLED
     turn: int = 0
 
@@ -77,6 +79,17 @@ class ToolRuntime(Protocol):
         result_schema: dict[str, Any] | None = None,
         serialize_observed: Callable[[Any], Any] | None = None,
     ) -> Any: ...
+
+    def observe(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        result: Any = None,
+        error: str | None = None,
+        duration_ms: float = 0.0,
+        call_id: str | None = None,
+    ) -> None: ...
 
 
 class HarnessRuntime:
@@ -171,6 +184,32 @@ class HarnessRuntime:
             execute,
             serialize_observed=serialize_observed,
         )
+
+    def observe(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        result: Any = None,
+        error: str | None = None,
+        duration_ms: float = 0.0,
+        call_id: str | None = None,
+    ) -> None:
+        """Record a passthrough tool invocation without blocking for VCR resolution."""
+
+        with self._pending_lock:
+            identifier = self._unique_id(call_id)
+        payload: dict[str, Any] = {
+            "tool_call_id": identifier,
+            "tool_name": name,
+            "arguments": jsonable(arguments) if isinstance(arguments, dict) else {},
+            "duration_ms": float(duration_ms),
+        }
+        if error is not None:
+            payload["error"] = str(error)
+        else:
+            payload["result"] = jsonable(result)
+        self.emit({"type": "tool_observed", "payload": payload})
 
     def resolve(self, results: list[Any]) -> None:
         """Deliver parent tool decisions to waiting calls."""
@@ -342,3 +381,27 @@ def current() -> HarnessContext | None:
 
     runtime = _active
     return None if runtime is None else runtime.context
+
+
+def observe(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    result: Any = None,
+    error: str | None = None,
+    duration_ms: float = 0.0,
+    call_id: str | None = None,
+) -> None:
+    """Record a passthrough tool call into the active AgentRig trajectory (no-op if inactive)."""
+
+    runtime = _active
+    if runtime is None:
+        return
+    runtime.observe(
+        name,
+        dict(arguments) if isinstance(arguments, dict) else {},
+        result=result,
+        error=error,
+        duration_ms=duration_ms,
+        call_id=call_id,
+    )

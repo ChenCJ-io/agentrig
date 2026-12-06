@@ -13,7 +13,7 @@ ToolMode = Literal["replay", "simulate", "live"]
 FallbackMode = Literal["error", "simulate", "live"]
 GuardPolicy = Literal["read_only", "allow_all", "deny_all"]
 RiskLevel = Literal["read", "write", "destructive"]
-ToolSource = Literal["replay", "simulated", "live", "blocked", "error"]
+ToolSource = Literal["replay", "simulated", "live", "observed", "blocked", "error"]
 Verdict = Literal["passed", "failed", "inconclusive"]
 AdapterName = Literal[
     "auto",
@@ -159,6 +159,21 @@ class ExpectSpec(BaseModel):
     rubric: str | None = None
 
 
+class TurnInput(BaseModel):
+    """Structured per-turn user input supporting attachments and per-turn state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(default="")
+    attachments: list[str] = Field(default_factory=list)
+    state: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("text")
+    @classmethod
+    def _validate_text(cls, value: str) -> str:
+        return value
+
+
 class CaseSpec(BaseModel):
     """One regression test case stored under ``.agentrig/cases/*.yaml``."""
 
@@ -166,7 +181,7 @@ class CaseSpec(BaseModel):
 
     id: str | None = None
     name: str = Field(min_length=1)
-    input: str | list[str]
+    input: str | TurnInput | list[str | TurnInput]
     fixture: str | None = None
     fixtures: list[FixtureCall] = Field(default_factory=list)
     tool_mode: ToolMode | None = None
@@ -179,17 +194,36 @@ class CaseSpec(BaseModel):
 
     @field_validator("input")
     @classmethod
-    def _non_empty_input(cls, value: str | list[str]) -> str | list[str]:
+    def _non_empty_input(
+        cls, value: str | TurnInput | list[str | TurnInput]
+    ) -> str | TurnInput | list[str | TurnInput]:
         if isinstance(value, str):
             if not value.strip():
                 raise ValueError("case input cannot be empty")
             return value
-        if not value or any(not item.strip() for item in value):
-            raise ValueError("case input turns must be non-empty strings")
+        if isinstance(value, TurnInput):
+            if not value.text.strip() and not value.attachments and not value.state:
+                raise ValueError("structured turn input must specify text, attachments, or state")
+            return value
+        if not value:
+            raise ValueError("case input turns cannot be empty")
+        for item in value:
+            if isinstance(item, str):
+                if not item.strip():
+                    raise ValueError("case input turns must be non-empty strings")
+            elif not item.text.strip() and not item.attachments and not item.state:
+                raise ValueError("structured turn input must specify text, attachments, or state")
         return value
 
+    def turn_inputs(self) -> list[TurnInput]:
+        if isinstance(self.input, str):
+            return [TurnInput(text=self.input)]
+        if isinstance(self.input, TurnInput):
+            return [self.input]
+        return [TurnInput(text=item) if isinstance(item, str) else item for item in self.input]
+
     def messages(self) -> list[str]:
-        return [self.input] if isinstance(self.input, str) else list(self.input)
+        return [item.text for item in self.turn_inputs()]
 
 
 class ToolCallRecord(BaseModel):

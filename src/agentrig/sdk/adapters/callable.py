@@ -19,6 +19,7 @@ class CallableAdapter:
     def __init__(self, entry: Callable[..., Any]) -> None:
         self._entry = entry
         self._messages: list[dict[str, Any]] = []
+        self._accepts_context = _callable_accepts_context(entry)
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -29,9 +30,12 @@ class CallableAdapter:
         }
 
     async def run_turn(self, message: str, context: HarnessContext) -> TurnOutput:
-        del context
         self._messages.append({"role": "user", "content": message})
-        value = self._entry([dict(item) for item in self._messages])
+        snapshot = [dict(item) for item in self._messages]
+        if self._accepts_context:
+            value = self._entry(snapshot, context)
+        else:
+            value = self._entry(snapshot)
         if inspect.isawaitable(value):
             value = await value
         text, usage = _unpack(value)
@@ -39,7 +43,26 @@ class CallableAdapter:
         return TurnOutput(text=text, usage=usage)
 
     def close(self) -> None:
-        pass
+        close_fn = getattr(self._entry, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
+def _callable_accepts_context(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    positional = 0
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            positional += 1
+    return positional >= 2
 
 
 def _unpack(value: Any) -> tuple[str, list[dict[str, Any]]]:

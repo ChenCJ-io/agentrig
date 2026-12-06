@@ -31,6 +31,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .b-replay { background: rgba(56,189,248,.14); color: var(--info); }
 .b-simulated { background: rgba(129,140,248,.18); color: var(--accent); }
 .b-live { background: rgba(34,197,94,.14); color: var(--pass); }
+.b-observed { background: rgba(20,184,166,.16); color: #2dd4bf; }
 .b-blocked, .b-error { background: rgba(239,68,68,.18); color: var(--fail); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
 .stat { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }

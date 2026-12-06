@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from .schema import FixtureCall, FixtureFile, ModelConfig
-from .sdk import ToolBlockedError, current, tool
+from .schema import FixtureCall, FixtureFile, ModelConfig, TurnInput
+from .sdk import ToolBlockedError, current, observe, tool
 from .session import RigSession, record, replay
 
 __version__ = "1.0.0a0"
@@ -14,8 +14,10 @@ __all__ = [
     "ModelConfig",
     "RigSession",
     "ToolBlockedError",
+    "TurnInput",
     "__version__",
     "current",
+    "observe",
     "record",
     "replay",
     "tool",

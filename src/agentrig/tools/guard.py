@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from dataclasses import dataclass
 
@@ -59,6 +60,24 @@ _WRITE_TOKENS = frozenset(
         "book",
         "place",
         "purchase",
+        "revise",
+        "continue",
+        "open",
+        "retry",
+        "trigger",
+        "generate",
+        "dispatch",
+        "apply",
+        "rework",
+        "modify",
+        "change",
+        "upload",
+        "import",
+        "export",
+        "start",
+        "stop",
+        "resume",
+        "abort",
     }
 )
 _READ_TOKENS = frozenset(
@@ -148,15 +167,18 @@ class SideEffectGuard:
     def risk_of(self, tool_name: str, description: str = "") -> RiskLevel:
         if tool_name in self._risks:
             return self._risks[tool_name]
+        for pattern, risk in self._risks.items():
+            if _has_glob(pattern) and fnmatch.fnmatchcase(tool_name, pattern):
+                return risk
         return infer_tool_risk(tool_name, description)
 
     def check_live(self, tool_name: str, description: str = "") -> GuardDecision:
         """Decide whether *tool_name* is permitted to execute its real implementation."""
 
         risk = self.risk_of(tool_name, description)
-        if tool_name in self._deny:
+        if _matches_any(tool_name, self._deny):
             return GuardDecision(False, risk, f"tool `{tool_name}` is explicitly denied")
-        if tool_name in self._allow:
+        if _matches_any(tool_name, self._allow):
             return GuardDecision(True, risk, "explicitly allowed")
         if self.policy == "deny_all":
             return GuardDecision(False, risk, "guard policy `deny_all` blocks live execution")
@@ -170,3 +192,13 @@ class SideEffectGuard:
             risk,
             f"guard policy `read_only` blocked {risk} tool `{tool_name}`",
         )
+
+
+def _has_glob(pattern: str) -> bool:
+    return any(ch in pattern for ch in "*?[")
+
+
+def _matches_any(tool_name: str, patterns: set[str]) -> bool:
+    if tool_name in patterns:
+        return True
+    return any(_has_glob(pat) and fnmatch.fnmatchcase(tool_name, pat) for pat in patterns)

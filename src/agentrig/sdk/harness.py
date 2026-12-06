@@ -135,10 +135,19 @@ def _run_turn(
     loop: asyncio.AbstractEventLoop,
 ) -> None:
     initial_state = command.get("initial_state")
+    turn_state = command.get("turn_state")
+    raw_attachments = command.get("attachments")
+    attachments = (
+        tuple(str(item) for item in raw_attachments if item is not None)
+        if isinstance(raw_attachments, list)
+        else ()
+    )
     runtime.context = HarnessContext(
         case_run_id=_optional_text(command.get("case_run_id")),
         version=_optional_text(command.get("version")),
         initial_state=dict(initial_state) if isinstance(initial_state, dict) else {},
+        turn_state=dict(turn_state) if isinstance(turn_state, dict) else {},
+        attachments=attachments,
         tool_mode=str(command.get("tool_mode") or CONTROLLED),
         turn=turn,
     )

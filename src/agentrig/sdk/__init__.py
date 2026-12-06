@@ -15,6 +15,7 @@ from ._runtime import (
     active_runtime,
     current,
     jsonable,
+    observe,
 )
 from ._tools import ToolSpec, registered_tools, tool
 from .adapters import ADAPTER_NAMES, Adapter, TurnOutput, detect_adapter, load_adapter
@@ -38,6 +39,7 @@ __all__ = [
     "detect_adapter",
     "jsonable",
     "load_adapter",
+    "observe",
     "registered_tools",
     "tool",
 ]

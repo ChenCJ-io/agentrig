@@ -145,6 +145,27 @@ class _LocalRuntime:
         )
         return value
 
+    def observe(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        result: Any = None,
+        error: str | None = None,
+        duration_ms: float = 0.0,
+        call_id: str | None = None,
+    ) -> None:
+        cid = call_id or f"obs_{next(self._seq)}"
+        self._controller.record_observed_passthrough(
+            call_id=cid,
+            turn=self.context.turn,
+            tool_name=name,
+            arguments=arguments,
+            result=result,
+            error=error,
+            duration_ms=duration_ms,
+        )
+
 
 class RigSession:
     """Context manager & assertion handle returned by ``agentrig.replay`` and ``agentrig.record``."""

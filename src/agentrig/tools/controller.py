@@ -166,6 +166,38 @@ class ToolController:
                     )
                 )
 
+    def record_observed_passthrough(
+        self,
+        *,
+        call_id: str,
+        turn: int,
+        tool_name: str,
+        arguments: dict[str, Any],
+        result: Any = None,
+        error: str | None = None,
+        duration_ms: float = 0.0,
+    ) -> None:
+        """Record a passthrough/business-layer tool call without adding it to VCR fixtures."""
+
+        risk = self._guard.risk_of(tool_name, self._descriptions.get(tool_name, ""))
+        source: ToolSource = "error" if error else "observed"
+        with self._lock:
+            seq = next(self._seq)
+            self._records.append(
+                ToolCallRecord(
+                    call_id=call_id,
+                    turn=turn,
+                    seq=seq,
+                    tool=tool_name,
+                    arguments=dict(arguments),
+                    result=result,
+                    error=error,
+                    source=source,
+                    risk=risk,
+                    duration_ms=duration_ms,
+                )
+            )
+
     def _match_fixture(self, tool_name: str, arguments: dict[str, Any]) -> FixtureCall | None:
         with self._lock:
             for index, fixture in enumerate(self._fixtures):

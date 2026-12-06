@@ -35,6 +35,7 @@ from .schema import (
     RunReport,
     TargetConfig,
     ToolMode,
+    TurnInput,
     TurnRecord,
 )
 from .sdk._runtime import CONTROLLED
@@ -160,6 +161,8 @@ class HarnessProcess:
         version: str,
         initial_state: dict[str, Any],
         controller: ToolController,
+        turn_state: dict[str, Any] | None = None,
+        attachments: list[str] | None = None,
         timeout: float = 120.0,
     ) -> TurnRecord:
         started = time.perf_counter()
@@ -170,6 +173,8 @@ class HarnessProcess:
                 "case_run_id": case_run_id,
                 "version": version,
                 "initial_state": initial_state,
+                "turn_state": dict(turn_state or {}),
+                "attachments": list(attachments or []),
                 "tool_mode": CONTROLLED,
             }
         )
@@ -227,6 +232,23 @@ class HarnessProcess:
                 arguments = meta[1] if meta else {}
                 dur = (time.perf_counter() - meta[2]) * 1000.0 if meta else 0.0
                 controller.record_observed_live(
+                    call_id=cid,
+                    turn=turn,
+                    tool_name=name,
+                    arguments=arguments,
+                    result=payload.get("result"),
+                    error=payload.get("error"),
+                    duration_ms=dur,
+                )
+            elif kind == "tool_observed":
+                payload = event.get("payload") or {}
+                cid = str(payload.get("tool_call_id") or "")
+                name = str(payload.get("tool_name") or "")
+                raw_args = payload.get("arguments")
+                arguments = dict(raw_args) if isinstance(raw_args, dict) else {}
+                raw_dur = payload.get("duration_ms")
+                dur = float(raw_dur) if isinstance(raw_dur, (int, float)) else 0.0
+                controller.record_observed_passthrough(
                     call_id=cid,
                     turn=turn,
                     tool_name=name,
@@ -387,10 +409,11 @@ def suggest_case_from_recording(
         tool_sequence=dedup_seq,
         max_turns=max(len(turns), 1),
     )
+    case_input: str | list[str | TurnInput] = messages[0] if len(messages) == 1 else list(messages)
     return CaseSpec(
         id=case_id,
         name=name,
-        input=messages[0] if len(messages) == 1 else messages,
+        input=case_input,
         fixture=fixture_ref,
         tool_mode="replay",
         guard=guard,
@@ -623,13 +646,15 @@ async def _execute_case(
     proc = await HarnessProcess.start(target, project_root=project_root)
     try:
         await proc.describe(timeout=target.startup_timeout)
-        for index, message in enumerate(loaded.spec.messages(), start=1):
+        for index, turn_input in enumerate(loaded.spec.turn_inputs(), start=1):
             turn_record = await proc.run_turn(
-                message=message,
+                message=turn_input.text,
                 turn=index,
                 case_run_id=f"{run_id}_{loaded.case_id}",
                 version=target.version,
                 initial_state=initial_state,
+                turn_state=turn_input.state,
+                attachments=turn_input.attachments,
                 controller=controller,
                 timeout=config.timeout,
             )
@@ -796,8 +821,8 @@ def _bundle_sdk() -> Path:
 
         (pkg_dir / "__init__.py").write_text(
             f'__version__ = "{__version__}"\n'
-            "from .sdk import ToolBlockedError, current, tool\n"
-            '__all__ = ["ToolBlockedError", "__version__", "current", "tool"]\n',
+            "from .sdk import ToolBlockedError, current, observe, tool\n"
+            '__all__ = ["ToolBlockedError", "__version__", "current", "observe", "tool"]\n',
             encoding="utf-8",
         )
         src_sdk = Path(__file__).parent / "sdk"
