@@ -103,10 +103,46 @@ def test_refund_requires_lookup_first():
 - `agentrig init` — scaffold `agentrig.yaml`, `.agentrig/`, optional GitHub Action (`--ci`), and skill (`--with-skill`)
 - `agentrig inspect <entry> [--json]` — probe framework, tool schemas, side-effect risk, and suggested config
 - `agentrig record "<prompt>" --save <slug> --guard read_only` — safely record tool fixtures and a starter case
-- `agentrig test [--mode ...] [--format console|json|markdown|junit] [--report] [--save-baseline <name>]` — run suite with strict exit codes (`0` / `2` / `3`) and ATIF trajectory export
-- `agentrig diff --baseline <name> [--report]` — compare baseline vs candidate with step-by-step tool alignment diff
-- `agentrig report <run_id> --out report.html` — regenerate single-file offline HTML report
+- `agentrig test [--tag TAG] [--exclude-tag TAG] [--filter REGEX] [--rerun-failed [last|<run_id>]] [--warmup] [--retry-inconclusive N] [--repeat N] [--report]` — run suite with strict exit codes (`0` / `2` / `3`), `pass@k`/`pass^k` stability tracking, partial-cost attribution, and ATIF trajectory export
+- `agentrig diff --baseline <name> [--candidate <run_id|last>] [--report]` — apples-to-apples A/B comparison across overlapping cases (tool trajectory diff, P50/P95 latency, KV cache hit rate, cost, tag matrix, and CI regression gates)
+- `agentrig report <run_id|last> --out report.html` — regenerate single-file offline HTML report
 - `agentrig skill install|show` — install or print the bundled Coding Agent `SKILL.md`
+
+### Semantic Rubric Judge, Glob Pricing & CI Gates
+
+Combine deterministic tool contracts with optional LLM-as-a-Judge rubrics and non-functional regression gates directly in `agentrig.yaml`:
+
+```yaml
+judge:
+  base_url: https://api.openai.com/v1
+  model: gpt-4.1-mini
+  api_key_env: OPENAI_API_KEY
+
+pricing:
+  gpt-4.1-mini:
+    input_per_million: 0.40
+    output_per_million: 1.60
+    cached_input_per_million: 0.10
+  "gpt-4.1-*":            # glob fallback; unpriced sub-models are flagged without zeroing total cost
+    input_per_million: 2.00
+    output_per_million: 8.00
+
+gates:                    # enforced by `agentrig diff` (exit code 2 on regression)
+  max_token_increase_pct: 10
+  max_cost_increase_pct: 15
+  max_cost_per_case_usd: 0.05
+  min_cache_hit_rate: 0.70
+  max_p95_latency_increase_pct: 25
+```
+
+And declare semantic assertions in any case YAML via `expect.rubric` (single) or `expect.rubrics` (multiple):
+
+```yaml
+tags: [p0, tone]
+expect:
+  require_tools: [lookup_order]
+  rubric: "Asks the user to confirm before issuing a refund without exposing internal system details."
+```
 
 ---
 

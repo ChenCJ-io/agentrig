@@ -90,6 +90,26 @@ def test_refund_requires_lookup_first():
 | `simulate`（或 `fallback: simulate`） | 未命中录像时，基于工具 Schema + 历史样例生成受控模拟结果并做 Schema 校验。 | 改 Prompt / 换模型导致入参微调 |
 | `live` | 在 `guard` 围栏下执行真实工具（默认 `read_only`：放行读工具，拦截/模拟写与破坏性工具）。 | `agentrig record --guard read_only` 安全录制 |
 
+### 高频工程能力（筛选重跑 / LLM Rubric 判分 / CI 退化门禁）
+
+- **精准筛选与增量重跑**：支持 `--tag p0` / `--exclude-tag slow`、`--filter` 正则或逗号多选，以及 `--rerun-failed [last|<run_id>]`（仅重跑上次失败或 `inconclusive` 用例）。
+- **稳定性与防抖**：`--repeat N` 自动输出 `pass@k`、`pass^k` 与 `flaky` 标记；`--warmup` 支持首题串行预热 KV 缓存；`--retry-inconclusive N` 支持瞬态超时/网络异常重试。
+- **多模型计价与决策面板**：`pricing` 支持通配符费率（如 `"qwen3.8-*"`），部分未配价子模型会保留已配价总成本并显式标记 `unpriced_models`；`agentrig diff` 按重叠用例交集计算同口径 Token、KV 缓存命中率、P50/P95 耗时、费用与 Tag 矩阵。
+- **内置轻量 LLM-as-a-Judge 与 CI 门禁**：在 `agentrig.yaml` 配置 `judge:` 与 `gates:`，用例里直接用 `expect.rubric` / `expect.rubrics` 替代脆弱的字符串正则：
+
+```yaml
+judge:
+  base_url: https://api.openai.com/v1
+  model: gpt-4.1-mini
+  api_key_env: OPENAI_API_KEY
+
+gates:
+  max_token_increase_pct: 10
+  max_cost_per_case_usd: 0.05
+  min_cache_hit_rate: 0.70
+  max_p95_latency_increase_pct: 25
+```
+
 ---
 
 ## 历史版本说明

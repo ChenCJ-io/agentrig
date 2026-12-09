@@ -23,7 +23,7 @@ from .evaluate import (
     evaluate_rubric,
     evaluate_rules,
 )
-from .pricing import calculate_cost_usd, extract_usage_totals
+from .pricing import attribute_cost_usd, extract_usage_totals
 from .schema import (
     CaseResult,
     CaseSpec,
@@ -85,6 +85,9 @@ _INHERITED_ENV = (
     "GOOGLE_API_KEY",
     "DASHSCOPE_API_KEY",
 )
+
+_RETRY_BASE_DELAY_SECONDS = 0.5
+_RETRY_MAX_DELAY_SECONDS = 4.0
 
 _bundle_lock = threading.Lock()
 _bundle_root: Path | None = None
@@ -272,6 +275,7 @@ class HarnessProcess:
         return TurnRecord(
             turn=turn,
             user_message=message,
+            attachments=list(attachments or []),
             assistant_message=assistant_message,
             tool_calls=turn_calls,
             usage=usage,
@@ -472,6 +476,7 @@ async def run_suite(
                     case_id=loaded.case_id,
                     name=loaded.spec.name,
                     path=str(loaded.path),
+                    tags=list(loaded.spec.tags),
                     verdict="inconclusive",
                     error=f"target unavailable: {probe_error}",
                 )
@@ -481,6 +486,7 @@ async def run_suite(
                         case_id=loaded.case_id,
                         name=loaded.spec.name,
                         path=str(loaded.path),
+                        tags=list(loaded.spec.tags),
                         verdict="inconclusive",
                         error=f"skipped: max_cost_usd budget (${config.max_cost_usd:.4f}) exceeded",
                     )
@@ -500,15 +506,25 @@ async def run_suite(
                     spent_cost += result.cost_usd
             return result
 
-    case_results = list(await asyncio.gather(*(_run_one(item) for item in cases)))
+    if config.warmup and config.concurrency > 1 and len(cases) > 1:
+        first_result = await _run_one(cases[0])
+        rest_results = list(await asyncio.gather(*(_run_one(item) for item in cases[1:])))
+        case_results = [first_result, *rest_results]
+    else:
+        case_results = list(await asyncio.gather(*(_run_one(item) for item in cases)))
     verdict, exit_code = decide_run_verdict([c.verdict for c in case_results])
 
     total_in = sum(c.input_tokens for c in case_results)
     total_out = sum(c.output_tokens for c in case_results)
     total_cached = sum(c.cached_input_tokens for c in case_results)
     costs = [c.cost_usd for c in case_results if c.cost_usd is not None]
-    total_cost: float | None = (
-        round(sum(costs), 8) if case_results and len(costs) == len(case_results) else None
+    total_cost: float | None = round(sum(costs), 8) if costs else None
+    unpriced_models = sorted({m for c in case_results for m in c.unpriced_models})
+    cost_complete = (
+        bool(case_results)
+        and all(c.cost_complete for c in case_results)
+        and not unpriced_models
+        and (total_cost is not None or (total_in == 0 and total_out == 0))
     )
 
     report = RunReport(
@@ -525,6 +541,8 @@ async def run_suite(
         total_output_tokens=total_out,
         total_cached_input_tokens=total_cached,
         total_cost_usd=total_cost,
+        cost_complete=cost_complete,
+        unpriced_models=unpriced_models,
         elapsed_seconds=round(time.perf_counter() - started, 3),
     )
     report = report.model_copy(update={"manifest_hash": canonical_hash(report)})
@@ -543,6 +561,48 @@ async def run_suite(
     return report, run_dir
 
 
+async def _execute_case_with_retry(
+    *,
+    config: ProjectConfig,
+    target: TargetConfig,
+    loaded: LoadedCase,
+    project_root: Path,
+    run_id: str,
+    tool_mode: ToolMode,
+    simulator: ToolSimulator | None,
+    tool_descriptions: dict[str, str],
+) -> CaseResult:
+    result = await _execute_case(
+        config=config,
+        target=target,
+        loaded=loaded,
+        project_root=project_root,
+        run_id=run_id,
+        tool_mode=tool_mode,
+        simulator=simulator,
+        tool_descriptions=tool_descriptions,
+    )
+    retries = 0
+    while result.verdict == "inconclusive" and retries < config.retry_inconclusive:
+        delay = min(_RETRY_BASE_DELAY_SECONDS * (2**retries), _RETRY_MAX_DELAY_SECONDS)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        retries += 1
+        result = await _execute_case(
+            config=config,
+            target=target,
+            loaded=loaded,
+            project_root=project_root,
+            run_id=f"{run_id}_retry{retries}",
+            tool_mode=tool_mode,
+            simulator=simulator,
+            tool_descriptions=tool_descriptions,
+        )
+    if retries > 0:
+        return result.model_copy(update={"retried": True, "retry_count": retries})
+    return result
+
+
 async def _execute_case_with_repeat(
     *,
     config: ProjectConfig,
@@ -555,7 +615,7 @@ async def _execute_case_with_repeat(
     tool_descriptions: dict[str, str],
 ) -> CaseResult:
     if config.repeat <= 1:
-        return await _execute_case(
+        return await _execute_case_with_retry(
             config=config,
             target=target,
             loaded=loaded,
@@ -568,7 +628,7 @@ async def _execute_case_with_repeat(
     attempts: list[CaseResult] = []
     for attempt_idx in range(1, config.repeat + 1):
         attempts.append(
-            await _execute_case(
+            await _execute_case_with_retry(
                 config=config,
                 target=target,
                 loaded=loaded,
@@ -589,14 +649,24 @@ async def _execute_case_with_repeat(
         for k, v in a.sources_summary.items():
             merged_sources[k] = merged_sources.get(k, 0) + v
     costs = [a.cost_usd for a in attempts if a.cost_usd is not None]
+    unpriced = sorted({m for a in attempts for m in a.unpriced_models})
+    passed_attempts = sum(1 for a in attempts if a.verdict == "passed")
+    flaky = 0 < passed_attempts < len(attempts)
     return primary.model_copy(
         update={
             "input_tokens": sum(a.input_tokens for a in attempts),
             "output_tokens": sum(a.output_tokens for a in attempts),
             "cached_input_tokens": sum(a.cached_input_tokens for a in attempts),
-            "cost_usd": round(sum(costs), 8) if len(costs) == len(attempts) else None,
+            "cost_usd": round(sum(costs), 8) if costs else None,
+            "cost_complete": all(a.cost_complete for a in attempts) and not unpriced,
+            "unpriced_models": unpriced,
             "duration_seconds": round(sum(a.duration_seconds for a in attempts), 3),
             "sources_summary": merged_sources,
+            "attempts": len(attempts),
+            "passed_attempts": passed_attempts,
+            "flaky": flaky,
+            "retried": any(a.retried for a in attempts),
+            "retry_count": sum(a.retry_count for a in attempts),
         }
     )
 
@@ -669,29 +739,37 @@ async def _execute_case(
 
     usages = [u for turn in turns for u in turn.usage]
     inp, out, cached = extract_usage_totals(usages)
-    cost_usd = calculate_cost_usd(usages, config.pricing)
+    cost = attribute_cost_usd(usages, config.pricing)
 
     rules = evaluate_rules(
         loaded.spec.expect,
         turns,
-        cost_usd=cost_usd,
+        cost_usd=cost.cost_usd,
+        cost_complete=cost.complete,
+        unpriced_models=cost.unpriced_models,
         ignored_paths=ignored_paths,
     )
     has_inconclusive_rule = False
-    if loaded.spec.expect.rubric and execution_error is None:
+    rubrics = loaded.spec.expect.all_rubrics()
+    if rubrics and execution_error is None:
         if config.judge is None:
             has_inconclusive_rule = True
-            execution_error = "case specifies `expect.rubric`, but no `judge:` model is configured in agentrig.yaml"
+            execution_error = (
+                "case specifies `expect.rubric` / `expect.rubrics`, "
+                "but no `judge:` model is configured in agentrig.yaml"
+            )
         else:
-            try:
-                rubric_result = await evaluate_rubric(
-                    loaded.spec.expect.rubric,
-                    turns,
-                    config.judge,
-                )
-                rules.append(rubric_result)
-            except Exception as exc:
-                execution_error = f"rubric judge failed: {exc}"
+            for rubric_text in rubrics:
+                try:
+                    rubric_result = await evaluate_rubric(
+                        rubric_text,
+                        turns,
+                        config.judge,
+                    )
+                    rules.append(rubric_result)
+                except Exception as exc:
+                    execution_error = f"rubric judge failed: {exc}"
+                    break
 
     verdict = decide_case_verdict(
         rules=rules,
@@ -702,6 +780,7 @@ async def _execute_case(
         case_id=loaded.case_id,
         name=loaded.spec.name,
         path=str(loaded.path),
+        tags=list(loaded.spec.tags),
         verdict=verdict,
         turns=turns,
         rules=rules,
@@ -709,9 +788,13 @@ async def _execute_case(
         input_tokens=inp,
         output_tokens=out,
         cached_input_tokens=cached,
-        cost_usd=cost_usd,
+        cost_usd=cost.cost_usd,
+        cost_complete=cost.complete,
+        unpriced_models=cost.unpriced_models,
         duration_seconds=round(time.perf_counter() - started, 3),
         sources_summary=controller.sources_summary(),
+        attempts=1,
+        passed_attempts=1 if verdict == "passed" else 0,
     )
 
 
@@ -722,13 +805,14 @@ def export_atif_trajectory(case: CaseResult, *, report: RunReport) -> dict[str, 
     step_id = 0
     for turn in case.turns:
         step_id += 1
-        steps.append(
-            {
-                "step_id": step_id,
-                "source": "user",
-                "message": turn.user_message,
-            }
-        )
+        user_step: dict[str, Any] = {
+            "step_id": step_id,
+            "source": "user",
+            "message": turn.user_message,
+        }
+        if turn.attachments:
+            user_step["extra"] = {"attachments": list(turn.attachments)}
+        steps.append(user_step)
         if turn.tool_calls or turn.assistant_message:
             step_id += 1
             step: dict[str, Any] = {

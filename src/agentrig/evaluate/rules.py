@@ -15,6 +15,8 @@ def evaluate_rules(
     turns: list[TurnRecord],
     *,
     cost_usd: float | None = None,
+    cost_complete: bool = True,
+    unpriced_models: list[str] | None = None,
     ignored_paths: list[str] | None = None,
 ) -> list[RuleResult]:
     """Evaluate all deterministic rules in *expect* against captured *turns*."""
@@ -235,12 +237,37 @@ def evaluate_rules(
                     detail="cost unavailable (configure pricing table to enforce cost budget)",
                 )
             )
-        else:
-            passed = cost_usd <= expect.max_cost_usd
+        elif cost_usd > expect.max_cost_usd:
+            suffix = (
+                f" (partial; unpriced: {', '.join(unpriced_models)})"
+                if (not cost_complete and unpriced_models)
+                else (" (partial)" if not cost_complete else "")
+            )
             results.append(
                 RuleResult(
                     rule=f"max_cost_usd <= ${expect.max_cost_usd:.4f}",
-                    passed=passed,
+                    passed=False,
+                    detail=f"actual cost ${cost_usd:.6f}{suffix}",
+                )
+            )
+        elif not cost_complete:
+            missing_desc = (
+                f"unpriced models: {', '.join(unpriced_models)}"
+                if unpriced_models
+                else "missing token fields"
+            )
+            results.append(
+                RuleResult(
+                    rule=f"max_cost_usd <= ${expect.max_cost_usd:.4f}",
+                    passed=False,
+                    detail=f"partial cost ${cost_usd:.6f} is incomplete ({missing_desc})",
+                )
+            )
+        else:
+            results.append(
+                RuleResult(
+                    rule=f"max_cost_usd <= ${expect.max_cost_usd:.4f}",
+                    passed=True,
                     detail=f"actual cost ${cost_usd:.6f}",
                 )
             )

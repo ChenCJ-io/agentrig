@@ -18,6 +18,7 @@ from .config import (
     load_cases,
     load_project_config,
     load_run_report,
+    resolve_failed_case_ids,
     save_case_file,
     save_fixture_file,
 )
@@ -256,12 +257,43 @@ def _cmd_test(args: argparse.Namespace) -> int:
         config = config.model_copy(update={"repeat": args.repeat})
     if args.max_cost is not None:
         config = config.model_copy(update={"max_cost_usd": args.max_cost})
+    if args.warmup:
+        config = config.model_copy(update={"warmup": True})
+    if args.retry_inconclusive is not None:
+        config = config.model_copy(update={"retry_inconclusive": args.retry_inconclusive})
+
+    rerun_case_ids: set[str] | None = None
+    if args.rerun_failed is not None:
+        runs_dir = (project_root / config.runs_dir).resolve()
+        source_run_id, failed_ids = resolve_failed_case_ids(args.rerun_failed, runs_dir=runs_dir)
+        if not failed_ids:
+            if args.format == "json":
+                print(
+                    json.dumps(
+                        {
+                            "verdict": "passed",
+                            "exit_code": 0,
+                            "rerun_source_run_id": source_run_id,
+                            "cases": [],
+                            "message": "no failed or inconclusive cases to re-run",
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"No failed or inconclusive cases in run {source_run_id}; nothing to re-run.")
+            return 0
+        rerun_case_ids = set(failed_ids)
 
     explicit = [Path(p) for p in args.cases] if args.cases else None
     cases = load_cases(
         project_root,
         config,
         case_filter=args.filter,
+        tags=args.tag,
+        exclude_tags=args.exclude_tag,
+        case_ids=rerun_case_ids,
         explicit_paths=explicit,
     )
     if not cases:
@@ -330,7 +362,17 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             raise FileNotFoundError(
                 f"could not find {DEFAULT_CONFIG_NAME}; pass --candidate or run inside a project"
             )
-        cases = load_cases(project_root, config, case_filter=args.filter)
+        if args.warmup:
+            config = config.model_copy(update={"warmup": True})
+        if args.retry_inconclusive is not None:
+            config = config.model_copy(update={"retry_inconclusive": args.retry_inconclusive})
+        cases = load_cases(
+            project_root,
+            config,
+            case_filter=args.filter,
+            tags=args.tag,
+            exclude_tags=args.exclude_tag,
+        )
         if not cases:
             raise FileNotFoundError("no test cases found to run candidate comparison")
         candidate, run_dir = asyncio.run(
@@ -344,7 +386,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             )
         )
 
-    diff = compare_runs(baseline, candidate)
+    diff = compare_runs(baseline, candidate, gates=config.gates if config else None)
 
     html_path: Path | None = None
     if args.report is not None:
@@ -476,9 +518,41 @@ def _build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("--config", help="Path to agentrig.yaml")
     p_test.add_argument("--mode", choices=("replay", "simulate", "live"))
     p_test.add_argument("--version", help="Override target version label")
-    p_test.add_argument("--filter", help="Substring filter on case id or name")
+    p_test.add_argument(
+        "--filter",
+        action="append",
+        help="Regex, comma-separated, or substring filter on case id or name (repeatable)",
+    )
+    p_test.add_argument(
+        "--tag",
+        action="append",
+        help="Only run cases matching any tag (repeatable or comma-separated)",
+    )
+    p_test.add_argument(
+        "--exclude-tag",
+        action="append",
+        help="Skip cases matching any tag (repeatable or comma-separated)",
+    )
+    p_test.add_argument(
+        "--rerun-failed",
+        nargs="?",
+        const="last",
+        default=None,
+        metavar="RUN",
+        help="Re-run only failed/inconclusive cases from the last (or specified) run",
+    )
     p_test.add_argument("--concurrency", type=int)
     p_test.add_argument("--repeat", type=int)
+    p_test.add_argument(
+        "--warmup",
+        action="store_true",
+        help="Run the first case serially to warm up provider prompt/KV cache before concurrency",
+    )
+    p_test.add_argument(
+        "--retry-inconclusive",
+        type=int,
+        help="Retry inconclusive cases up to N times on transient errors/timeouts",
+    )
     p_test.add_argument(
         "--max-cost", type=float, help="Stop running remaining cases above USD budget"
     )
@@ -508,13 +582,39 @@ def _build_parser() -> argparse.ArgumentParser:
         "diff", help="Compare current run (or saved candidate) against a baseline."
     )
     p_diff.add_argument(
-        "--baseline", required=True, help="Baseline name, run_id, or manifest.json path"
+        "--baseline", required=True, help="Baseline name, run_id, last, or manifest.json path"
     )
-    p_diff.add_argument("--candidate", help="Optional saved candidate run_id or manifest.json path")
+    p_diff.add_argument(
+        "--candidate", help="Optional saved candidate run_id, last, or manifest.json path"
+    )
     p_diff.add_argument("--config", help="Path to agentrig.yaml")
     p_diff.add_argument("--mode", choices=("replay", "simulate", "live"))
     p_diff.add_argument("--version", help="Override candidate target version label")
-    p_diff.add_argument("--filter", help="Substring filter on case id or name")
+    p_diff.add_argument(
+        "--filter",
+        action="append",
+        help="Regex, comma-separated, or substring filter on case id or name (repeatable)",
+    )
+    p_diff.add_argument(
+        "--tag",
+        action="append",
+        help="Only run cases matching any tag (repeatable or comma-separated)",
+    )
+    p_diff.add_argument(
+        "--exclude-tag",
+        action="append",
+        help="Skip cases matching any tag (repeatable or comma-separated)",
+    )
+    p_diff.add_argument(
+        "--warmup",
+        action="store_true",
+        help="Run the first case serially to warm up provider prompt/KV cache before concurrency",
+    )
+    p_diff.add_argument(
+        "--retry-inconclusive",
+        type=int,
+        help="Retry inconclusive cases up to N times on transient errors/timeouts",
+    )
     p_diff.add_argument("--format", choices=("console", "json", "markdown"), default="console")
     p_diff.add_argument(
         "--report",

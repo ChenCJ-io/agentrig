@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass, field
@@ -34,11 +35,22 @@ class ModelClient(Protocol):
     ) -> ModelOutput: ...
 
 
-class OpenAICompatibleModelClient:
-    """OpenAI-compatible Chat Completions client with structured output negotiation."""
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
-    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+
+class OpenAICompatibleModelClient:
+    """OpenAI-compatible Chat Completions client with structured output negotiation & retry."""
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        max_retries: int = 2,
+        base_backoff: float = 0.5,
+    ) -> None:
         self._transport = transport
+        self._max_retries = max(0, max_retries)
+        self._base_backoff = max(0.0, base_backoff)
 
     async def generate_json(
         self,
@@ -70,14 +82,17 @@ class OpenAICompatibleModelClient:
             client_kwargs["transport"] = self._transport
 
         fallbacks: list[str] = []
+        retries_used = 0
         async with httpx.AsyncClient(**client_kwargs) as client:
             for index, mode in enumerate(modes):
                 payload = self._payload_for_mode(base_payload, mode=mode, json_schema=json_schema)
-                response = await client.post(
-                    url,
-                    json=payload,
-                    headers={"Authorization": f"Bearer {api_key}"},
+                response, mode_retries = await self._post_with_retry(
+                    client,
+                    url=url,
+                    payload=payload,
+                    api_key=api_key,
                 )
+                retries_used += mode_retries
                 has_next = index + 1 < len(modes)
                 if response.status_code in {400, 422} and has_next:
                     fallbacks.append(f"http_{response.status_code}:{mode}")
@@ -101,9 +116,49 @@ class OpenAICompatibleModelClient:
                         "usage": data.get("usage", {}),
                         "mode": mode,
                         "fallbacks": fallbacks,
+                        "retries": retries_used,
                     },
                 )
         raise RuntimeError("model output negotiation exhausted without a valid JSON response")
+
+    async def _post_with_retry(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        url: str,
+        payload: dict[str, Any],
+        api_key: str,
+    ) -> tuple[httpx.Response, int]:
+        headers = {"Authorization": f"Bearer {api_key}"}
+        attempt = 0
+        while True:
+            try:
+                response = await client.post(url, json=payload, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError):
+                if attempt >= self._max_retries:
+                    raise
+                delay = self._retry_delay(attempt, retry_after=None)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                attempt += 1
+                continue
+            if response.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
+                delay = self._retry_delay(attempt, retry_after=response.headers.get("Retry-After"))
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                attempt += 1
+                continue
+            return response, attempt
+
+    def _retry_delay(self, attempt: int, *, retry_after: str | None) -> float:
+        if retry_after:
+            try:
+                parsed = float(retry_after.strip())
+                if parsed >= 0:
+                    return min(parsed, 10.0)
+            except ValueError:
+                pass
+        return float(min(self._base_backoff * (2.0**attempt), 8.0))
 
     @staticmethod
     def _output_modes(value: Any) -> list[str]:

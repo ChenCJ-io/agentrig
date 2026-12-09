@@ -111,8 +111,10 @@ class AgnoAdapter:
                     dict(arguments),
                     lambda: _resolve(function_call(**arguments)),
                     result_schema=adapter._result_schema(function_name),
-                    serialize_observed=_parse_if_json_str,
+                    serialize_observed=_serialize_agno_result,
                 )
+                if _is_agno_tool_result(value):
+                    return value
                 return as_text(value) if runtime.context.tool_mode == CONTROLLED else value
 
             return agentrig_tool_hook
@@ -130,14 +132,34 @@ class AgnoAdapter:
                 dict(arguments),
                 lambda: function_call(**arguments),
                 result_schema=adapter._result_schema(function_name),
-                serialize_observed=_parse_if_json_str,
+                serialize_observed=_serialize_agno_result,
             )
+            if _is_agno_tool_result(value):
+                return value
             return as_text(value) if runtime.context.tool_mode == CONTROLLED else value
 
         return agentrig_sync_tool_hook
 
     def _result_schema(self, name: str) -> dict[str, Any]:
         return self._specs.get(name, ToolSpec(name=name)).result_schema()
+
+
+def _is_agno_tool_result(value: Any) -> bool:
+    cls = type(value)
+    return cls.__name__ == "ToolResult" and cls.__module__.startswith("agno")
+
+
+def _serialize_agno_result(value: Any) -> Any:
+    if _is_agno_tool_result(value):
+        payload: dict[str, Any] = {
+            "content": _parse_if_json_str(getattr(value, "content", None)),
+        }
+        for attr, key in (("images", "image_count"), ("audio", "audio_count"), ("videos", "video_count")):
+            items = getattr(value, attr, None)
+            if items:
+                payload[key] = len(items)
+        return payload
+    return _parse_if_json_str(value)
 
 
 def _parse_if_json_str(value: Any) -> Any:
