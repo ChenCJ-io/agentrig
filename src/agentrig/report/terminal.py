@@ -55,7 +55,9 @@ def render_run_console(report: RunReport, *, html_report: Path | None = None) ->
     avg_s, p50_s, p95_s = report.latency_stats()
     lat_part = (
         f" · Avg/P50/P95: {avg_s:.2f}s/{p50_s:.2f}s/{p95_s:.2f}s"
-        if (len(report.cases) >= 2 and avg_s is not None and p50_s is not None and p95_s is not None)
+        if (
+            len(report.cases) >= 2 and avg_s is not None and p50_s is not None and p95_s is not None
+        )
         else ""
     )
 
@@ -170,9 +172,7 @@ def render_diff_console(diff: DiffReport, *, html_report: Path | None = None) ->
         ]
     )
     if diff.unpriced_models:
-        lines.append(
-            f"Note:    Partial cost (unpriced models: {', '.join(diff.unpriced_models)})"
-        )
+        lines.append(f"Note:    Partial cost (unpriced models: {', '.join(diff.unpriced_models)})")
     tag_stats = diff.tag_summary()
     if tag_stats:
         tag_parts = " · ".join(

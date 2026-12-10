@@ -154,7 +154,11 @@ def _serialize_agno_result(value: Any) -> Any:
         payload: dict[str, Any] = {
             "content": _parse_if_json_str(getattr(value, "content", None)),
         }
-        for attr, key in (("images", "image_count"), ("audio", "audio_count"), ("videos", "video_count")):
+        for attr, key in (
+            ("images", "image_count"),
+            ("audio", "audio_count"),
+            ("videos", "video_count"),
+        ):
             items = getattr(value, attr, None)
             if items:
                 payload[key] = len(items)

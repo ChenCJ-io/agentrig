@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### Changed (v1.0.0a0 — Lean File-Backed Engine)
+
+AgentRig `v1` 重构为轻量、文件驱动的 Python Agent 回归测试与 VCR 回放内核（4 个纯 Python 运行时依赖，零数据库、零常驻后端、零 Node.js 构建链）。原 `v0.4` 全栈中台版（FastAPI / PostgreSQL / React 前端）完整归档在 `archive/v0.4-platform` 分支与 `v0.4.0a0` tag。
+
+### Added
+
+- **7 条核心 CLI 与 Coding Agent 原生工作流**：`init`、`inspect`、`record`、`test`、`diff`、`report`、`skill`，内置 `SKILL.md` 一键安装。
+- **6 个无侵入框架适配器与隔离跨环境子进程 Harness**：内置 LangGraph、Agno（保留多模态 `ToolResult`）、OpenAI Agents SDK、PydanticAI、AgentScope 2.x 与纯 Python `callable` 适配器；`agentrig.sdk` 保持零第三方顶层依赖与 Python 3.10+ 兼容。
+- **双层观测与结构化多轮输入**：新增 `agentrig.observe()` 旁路采集、结构化 `TurnInput`（`text`/`attachments`/`state`）以及 `tool_risks` 通配符风险配置。
+- **研发内环筛选、预热与稳定性能力**：新增 `--tag` / `--exclude-tag`、支持正则与逗号多选的 `--filter`、`--rerun-failed [last|<run_id>]`、`--warmup` KV 缓存预热、`--retry-inconclusive` 瞬态异常重试、`--repeat` 区分 `pass@k` / `pass^k` 与 `flaky` 标记，以及内置 Simulator/Judge 客户端 429/503 指数退避重试。
+- **多模型部分计价与通配符费率**：`pricing` 支持精确与 fnmatch 通配符费率；混合多模型调用中部分子模型未配价时保留已配价总成本并显式标记 `unpriced_models` 与 `cost_complete: false`。
+- **失败根因摘录、多条语义 Rubric 与同口径 CI 门禁**：控制台/Markdown/HTML/JUnit 失败摘要自动摘录前序报错工具返回；支持 `expect.rubric` 与 `expect.rubrics`；`agentrig diff` 严格按重叠用例交集对比 Token、KV 缓存命中率、费用与 Avg/P50/P95 延迟，支持在 `agentrig.yaml` 配置 `gates:` 非功能退化门禁；离线 HTML 报告支持 Tag 筛选与本地图片 `attachments` 缩略图内嵌。
+
 ## [0.4.0a0] - 2026-09-23
 
 这一版让现有 Agent 更容易接进来，让用例能进仓库：

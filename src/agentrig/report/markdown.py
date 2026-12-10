@@ -90,9 +90,7 @@ def render_run_markdown(report: RunReport) -> str:
 
     lines.extend(["", " · ".join(summary_parts)])
     if report.unpriced_models:
-        lines.append(
-            f"> ⚠️ Partial cost: unpriced models `{', '.join(report.unpriced_models)}`"
-        )
+        lines.append(f"> ⚠️ Partial cost: unpriced models `{', '.join(report.unpriced_models)}`")
     repeat_stats = report.repeat_summary()
     if repeat_stats is not None:
         k = repeat_stats["attempts"]
@@ -107,9 +105,7 @@ def render_run_markdown(report: RunReport) -> str:
 
 def render_diff_markdown(diff: DiffReport) -> str:
     compared_note = (
-        f" · compared **{diff.compared_cases}** common case(s)"
-        if diff.compared_cases
-        else ""
+        f" · compared **{diff.compared_cases}** common case(s)" if diff.compared_cases else ""
     )
     lines = [
         "## AgentRig A/B Diff Report",

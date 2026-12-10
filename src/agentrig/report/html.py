@@ -295,13 +295,12 @@ def render_diff_html(diff: DiffReport) -> str:
     if diff.gate_results:
         gate_rows = "".join(
             f'<div class="rule {"pass" if g.passed else "fail"}">'
-            f'<strong>{"✓" if g.passed else "✗"} {_e(g.rule)}</strong>'
+            f"<strong>{'✓' if g.passed else '✗'} {_e(g.rule)}</strong>"
             f'<span style="color:var(--muted)">{_e(g.detail)}</span></div>'
             for g in diff.gate_results
         )
         gates_panel = (
-            '<div class="panel"><div class="section-h">CI Regression Gates</div>'
-            f"{gate_rows}</div>"
+            f'<div class="panel"><div class="section-h">CI Regression Gates</div>{gate_rows}</div>'
         )
 
     filters = (
@@ -336,8 +335,7 @@ def render_diff_html(diff: DiffReport) -> str:
         subtitle=subtitle,
         verdict_badge=verdict_badge,
         content=(
-            f'<div class="stats">{cards}</div>{banners}{gates_panel}'
-            f"{filters}{tag_section}{body}"
+            f'<div class="stats">{cards}</div>{banners}{gates_panel}{filters}{tag_section}{body}'
         ),
     )
 

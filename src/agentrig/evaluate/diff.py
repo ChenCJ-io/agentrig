@@ -385,8 +385,7 @@ def _evaluate_diff_gates(
                         rule=f"gate: max_cost_increase_pct <= {gates.max_cost_increase_pct:g}%",
                         passed=False,
                         detail=(
-                            f"candidate cost ${cand_cost:.4f} is incomplete "
-                            f"(unpriced: {missing})"
+                            f"candidate cost ${cand_cost:.4f} is incomplete (unpriced: {missing})"
                         ),
                     )
                 )
@@ -488,8 +487,7 @@ def _evaluate_diff_gates(
                     ),
                     passed=passed,
                     detail=(
-                        f"actual P95 delta {p95_delta:+.1f}% "
-                        f"({base_p95:.2f}s -> {cand_p95:.2f}s)"
+                        f"actual P95 delta {p95_delta:+.1f}% ({base_p95:.2f}s -> {cand_p95:.2f}s)"
                     ),
                 )
             )

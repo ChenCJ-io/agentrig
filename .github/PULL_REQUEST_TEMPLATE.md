@@ -4,28 +4,28 @@
 
 ## What changed / 改动
 
-<!-- Summarize the behavior, API, data, UI, documentation, or workflow changes. -->
+<!-- Summarize the behavior, CLI, schema, adapter, report, or documentation changes. -->
 
 ## Boundaries and risk / 边界与风险
 
-<!-- What is intentionally out of scope? Note compatibility, migration, permissions, evidence integrity, and rollback. -->
+<!-- What is intentionally out of scope? Note compatibility, side-effect guard, SDK boundary, and rollback. -->
 
 ## Verification / 验证
 
 <!-- Replace or extend this list with the commands actually run. -->
 
-- [ ] `uv run ruff check src tests scripts examples`
-- [ ] `uv run mypy src/agentrig`
-- [ ] `uv run pytest`
-- [ ] If `web/` changed: typecheck, coverage, E2E, and build pass
-- [ ] If execution/evidence changed: Reference Demo and evidence validation pass
-- [ ] User-visible behavior includes a screenshot or evidence reference
-- [ ] Documentation and changelog are updated when needed
+- [ ] `bash scripts/check_repo_hygiene.sh`
+- [ ] `uv run ruff check src tests`
+- [ ] `uv run ruff format --check src tests`
+- [ ] `uv run mypy`
+- [ ] `uv run pytest -q`
+- [ ] Bundled example smoke test (`agentrig inspect` & `agentrig test`) passes
+- [ ] Documentation, `SKILL.md`, and `CHANGELOG.md` are updated when needed
 - [ ] No secrets, private data, generated caches, or local paths are included
 
 ## Evidence / 证据
 
-<!-- Add redacted logs, screenshots, Run IDs, or before/after output. -->
+<!-- Add redacted logs, screenshots, or before/after output. -->
 
 ## Related issue
 
